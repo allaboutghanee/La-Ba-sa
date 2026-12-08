@@ -304,8 +304,8 @@ function menuCategory(name){
  const n=String(name).toLowerCase();
  if(n.includes('nasi'))return 'Nasi';
  if(n.includes("la ba'sa")||n.includes('la-ba'))return "Lauk La-Ba'sa";
- if(['ayam lalapan','ayam geprek','ayam katsu','steak ayam','telur dadar/ceplok','bakso','sosis','hot lava','spaghetti'].includes(n))return 'Lauk Lain';
- if(['teh solo','lemon tea','kopi hitam','es jeruk','kopi susu','cappuccino','es nutrisari susu','air putih'].includes(n))return 'Minuman';
+ if(['ayam lalapan','ayam geprek','ayam katsu','steak ayam','telur dadar/ceplok','bakso','sosis','spaghetti'].includes(n))return 'Lauk Lain';
+ if(['teh solo','lemon tea','teh','kopi hitam','es jeruk','kopi susu','cappuccino','es nutrisari susu','air putih'].includes(n))return 'Minuman';
  return 'Tambahan';
 }
 const MENU_ORDER=['Nasi',"Lauk La-Ba'sa",'Lauk Lain','Minuman','Tambahan'];
@@ -608,9 +608,57 @@ async function seedAyamLabasa(){
  S.stok=stok;
 }
 
+/* ===== UPDATE MENU: Sambal jadi 2, Hot Lava ke Tambahan, menu Teh =====
+   Jalan sekali; tidak mengubah riwayat transaksi.
+*/
+function ubahMenu(items,cats,ids){
+ const low=x=>String(x[0]).trim().toLowerCase(),has=n=>items.some(x=>low(x)===n);
+ const old=items.find(x=>/^sambal( biasa)?$/.test(low(x)));
+ if(!old&&(has('sambal hijau')||has('sambal geprek')))return null;
+ if(old){
+  const baru=['Sambal Hijau','Sambal Geprek'].filter(n=>!has(n.toLowerCase()));
+  items.splice(items.indexOf(old),1,...baru.map(n=>[n,old[1]]));
+  baru.forEach(n=>cats[n]='Tambahan');delete cats[old[0]];delete ids[old[0]];
+ }
+ if(!has('teh')){const i=items.findIndex(x=>low(x)==='lemon tea');items.splice(i<0?items.length:i+1,0,['Teh',0]);cats.Teh='Minuman'}
+ const lava=items.find(x=>low(x)==='hot lava');
+ if(lava){
+  cats[lava[0]]='Tambahan';
+  const keju=items.find(x=>low(x).includes('keju')&&(cats[x[0]]||menuCategory(x[0]))==='Tambahan');
+  const atas=[lava,keju].filter(Boolean),sisa=items.filter(x=>!atas.includes(x));
+  const i=sisa.findIndex(x=>(cats[x[0]]||menuCategory(x[0]))==='Tambahan');
+  sisa.splice(i<0?sisa.length:i,0,...atas);items.splice(0,items.length,...sisa);
+ }
+ return{items,cats,ids,old:old?old[0]:''};
+}
+async function updateMenuSambal(){
+ if(!FS||!['owner','admin'].includes(S.role))return;
+ const ref=FS.doc('app/menu');
+ const r=await FS.runTransaction(async tx=>{
+  const snap=await tx.get(ref);if(!snap.exists)return null;
+  const d=snap.data(),oldIds=JSON.parse(d.menuIds||'{}');
+  const out=ubahMenu(JSON.parse(d.items||'[]'),JSON.parse(d.categories||'{}'),{...oldIds});
+  if(!out)return null;
+  tx.set(ref,{items:JSON.stringify(out.items),categories:JSON.stringify(out.cats),menuIds:JSON.stringify(out.ids)});
+  return{...out,oldId:oldIds[out.old]};
+ });
+ if(!r)return;
+ S.menu=r.items;S.menuCats=r.cats;S.menuIds=r.ids;
+ if(!r.old)return;
+ /* salin resep & daftar HPP Sambal lama ke dua sambal baru */
+ S.stok=await updateJsonDoc('stok/cfg','data',{start:'',items:[],ingredients:[],recipes:{},recipeHistory:{},priceHistory:{},hppMenus:[]},c=>{
+  c.recipes=c.recipes||{};
+  const lama=(r.oldId&&c.recipes['menu:'+r.oldId])||c.recipes[r.old];
+  const list=Array.isArray(c.hppMenus)?c.hppMenus:HPP_DEFAULT.slice();
+  ['Sambal Hijau','Sambal Geprek'].forEach(n=>{const k=recipeKey(n);if(lama&&!c.recipes[k])c.recipes[k]={...JSON.parse(JSON.stringify(lama)),menu:n,menuId:menuKey(n)}});
+  c.hppMenus=[...new Set(list.flatMap(n=>n===r.old||n==='Sambal'?['Sambal Hijau','Sambal Geprek']:[n]))];
+ });
+}
+
 async function boot(){try{FS.doc("users/"+S.u.uid).set({email:S.u.email},{merge:true}).catch(()=>{});const mb=await FS.doc("members/"+S.u.uid).get();S.role=mb.exists&&mb.data().active===true?mb.data().role:"";if(!S.role)throw{message:"Akun ini belum didaftarkan sebagai anggota. Minta pemilik memberi peran di Pengaturan."};const[m,l,k,u,sc,bm]=await Promise.all([FS.doc("app/menu").get(),FS.doc("app/lists").get(),FS.doc("app/kas").get(),FS.doc("users/"+S.u.uid).get(),FS.doc("stok/cfg").get(),FS.doc("app/backupmeta").get()]);S.menu=m.exists?JSON.parse(m.data().items):[];S.menuCats=m.exists?JSON.parse(m.data().categories||"{}"):{};S.menuIds=m.exists?JSON.parse(m.data().menuIds||"{}"):{};if(l.exists){const d=l.data();S.L={bahan:[...d.bahan],pem:[...d.pem],sat:[...d.sat],nama:d.nama?[...d.nama]:NAMA,kat:{...(d.kat||{})}}}if(sc.exists)S.stok=JSON.parse(sc.data().data);if(bm.exists)S.meta={last:bm.data().last,ids:[...(bm.data().ids||[])]};if(k.exists){const d=k.data();S.cfg={start:d.start||"",awal:d.awal||{},fisik:d.fisik||{}}}
  S.name=(u.exists&&u.data().name)||(JAY.includes(S.u.email)?"Jay":S.u.email.split("@")[0].replace(/^\w/,c=>c.toUpperCase()));
  if(["owner","admin"].includes(S.role)){try{await seedAyamLabasa()}catch(seedErr){S.msg="Data HPP ayam belum berhasil disimpan: "+(seedErr.message||seedErr.code||"periksa izin Firebase")}}
+ if(["owner","admin"].includes(S.role)){try{await updateMenuSambal()}catch(err){S.msg="Perubahan menu belum berhasil disimpan: "+(err.message||err.code||"periksa izin Firebase")}}
  FS.collection("photos").onSnapshot(s=>{s.forEach(d=>S.ph[d.id]=d.data().d);sr()});
  FS.collection("closings").orderBy("date","desc").limit(20).onSnapshot(q=>{S.closings=q.docs.map(d=>({id:d.id,...d.data()}));S.closingErr="";if(S.tab=="w"&&S.seg==0)sr()},e=>{S.closingErr=e.message||"Riwayat closing tidak dapat dimuat.";sr()});
  await ensR();resolvePendingDraft();S.ok=true;if(isOwn()&&!(S.meta.last&&ld2(S.meta.last)==loc()))backupNow("otomatis").then(()=>{S.bkErr="";render()}).catch(e=>{S.bkErr=(e&&(e.message||e.code))||"tidak diketahui";render()})}catch(e){S.msg="Gagal memuat data: "+(e.message||e.code)}ld=false;render()}
@@ -801,7 +849,7 @@ const UNIT_LABEL={g:'gram',kg:'kilogram',ml:'mililiter',l:'liter',pcs:'pcs',pack
 const uid=()=>Math.random().toString(36).slice(2,9)+Date.now().toString(36);
 const menuKey=name=>{if(!S.menuIds)S.menuIds={};if(!S.menuIds[name]){let h=2166136261;for(const ch of String(name)){h^=ch.charCodeAt(0);h=Math.imul(h,16777619)}S.menuIds[name]="menu_"+slug(name)+"_"+(h>>>0).toString(36)}return S.menuIds[name]};
 const recipeKey=name=>"menu:"+menuKey(name);
-const HPP_DEFAULT=["Kebuli","Saos Keju","Saos Lava","Sambal","Ayam La-Ba'sa","Katsu"];
+const HPP_DEFAULT=["Kebuli","Saos Keju","Saos Lava","Sambal Hijau","Sambal Geprek","Ayam La-Ba'sa","Katsu"];
 function hppMenuNames(){const c=S.stok||{};return Array.isArray(c.hppMenus)?c.hppMenus.slice():HPP_DEFAULT.slice()}
 function hppEnabled(name){return hppMenuNames().some(x=>String(x).trim().toLowerCase()===String(name).trim().toLowerCase())}
 function setHPPMenu(name,enabled){if(!canK()){T('Akun kamu tidak punya izin mengubah ini. Hanya Owner dan Admin.');return}saveIngredientData(c=>{const a=Array.isArray(c.hppMenus)?c.hppMenus.slice():HPP_DEFAULT.slice();const i=a.findIndex(x=>String(x).toLowerCase()===String(name).toLowerCase());if(enabled&&i<0)a.push(name);if(!enabled&&i>=0)a.splice(i,1);c.hppMenus=a},enabled?'Menu ditambahkan ke HPP':'Menu dikeluarkan dari HPP')}
